@@ -46,6 +46,11 @@ body {
 }
 .header h1 span { color:var(--accent); }
 .header-left { display:flex; align-items:center; gap:14px; }
+.proxy-input { display:flex; align-items:center; gap:6px; margin-top:6px; }
+.proxy-input label { font-size:.7rem; color:var(--gray); white-space:nowrap; }
+.proxy-input input { background:var(--surface); border:1px solid #333; border-radius:6px; padding:4px 8px; color:var(--text); font-family:inherit; font-size:.75rem; flex:1; min-width:120px; outline:none; transition:border .2s; }
+.proxy-input input:focus { border-color:var(--accent); }
+.proxy-input input::placeholder { color:#555; }
 .radar-icon {
   font-size:1.8rem;
   animation:pulse 2s ease-in-out infinite;
@@ -243,7 +248,13 @@ body {
   <div class="header">
     <div class="header-left">
       <div class="radar-icon">📡</div>
-      <h1>Uptime <span>Radar</span></h1>
+      <div>
+        <h1>Uptime <span>Radar</span></h1>
+        <div class="proxy-input">
+          <label>🔄 Proxy</label>
+          <input type="text" id="proxyUrl" placeholder="https://corsproxy.io/?" spellcheck="false">
+        </div>
+      </div>
     </div>
     <div>
       <div style="font-size:.75rem;color:var(--gray)">⏱ <span id="timerDisplay">30</span>s</div>
@@ -267,6 +278,7 @@ body {
 
   const LS_KEY = 'uptime-radar-urls';
   const HISTORY_KEY = 'uptime-radar-history';
+  const PROXY_KEY = 'uptime-radar-proxy';
   const MAX_HISTORY = 40;
   const PING_INTERVAL = 30000;
   const TIMEOUT_MS = 10000;
@@ -279,6 +291,7 @@ body {
 
   let urls = [];
   let history = {};       // url -> [ {latency, up, ts}, ... ]
+  let proxyUrl = '';
   let timer = PING_INTERVAL / 1000;
   let pingTimer = null;
   let countdownTimer = null;
@@ -292,6 +305,7 @@ body {
   const addBtn = $('addBtn');
   const timerDisplay = $('timerDisplay');
   const lastUpdated = $('lastUpdated');
+  const proxyInput = $('proxyUrl');
 
   // ---- load / save ----
   function load() {
@@ -300,7 +314,9 @@ body {
       urls = u ? JSON.parse(u) : [...DEFAULTS];
       const h = localStorage.getItem(HISTORY_KEY);
       history = h ? JSON.parse(h) : {};
-    } catch(e){ urls = [...DEFAULTS]; history = {}; }
+      proxyUrl = localStorage.getItem(PROXY_KEY) || '';
+      if (proxyInput) proxyInput.value = proxyUrl;
+    } catch(e){ urls = [...DEFAULTS]; history = {}; proxyUrl = ''; }
     // prune orphan history
     Object.keys(history).forEach(k => { if(!urls.includes(k)) delete history[k]; });
   }
@@ -316,9 +332,19 @@ body {
     const start = performance.now();
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
-    return fetch(url, { mode: 'no-cors', signal: ctrl.signal })
-      .then(() => {
+    const fetchUrl = proxyUrl ? proxyUrl + url : url;
+    const fetchOpts = proxyUrl
+      ? { signal: ctrl.signal }
+      : { mode: 'no-cors', signal: ctrl.signal };
+    return fetch(fetchUrl, fetchOpts)
+      .then(res => {
         clearTimeout(t);
+        if (proxyUrl) {
+          // With proxy we can read actual status
+          const up = res.status >= 200 && res.status < 500;
+          const latency = Math.round(performance.now() - start);
+          return { up, latency, error: up ? null : ('HTTP ' + res.status), status: res.status };
+        }
         const latency = Math.round(performance.now() - start);
         return { up: true, latency, error: null };
       })
@@ -530,6 +556,7 @@ body {
         return ((up / h.length) * 100).toFixed(0) + '%';
       })();
       const latency = last && last.up ? last.latency + 'ms' : '—';
+      const httpStatus = last && last.status ? 'HTTP ' + last.status : '';
 
       html += `
         <div class="endpoint" data-url="${url.replace(/"/g,'&quot;')}">
@@ -542,6 +569,7 @@ body {
             <span>latency <span class="latency">${latency}</span></span>
             <span>uptime <span class="uptime-pct">${uptime}</span></span>
             <span>pings <span class="uptime-pct">${h.length}</span></span>
+            ${httpStatus ? `<span>status <span class="uptime-pct">${httpStatus}</span></span>` : ''}
           </div>
           <div class="sparkline-wrap">${renderSparkline(url)}</div>
         </div>`;
@@ -589,6 +617,15 @@ body {
   });
   urlInput.addEventListener('keydown', e => {
     if (e.key === 'Enter') addBtn.click();
+  });
+
+  // Proxy URL change handler
+  proxyInput.addEventListener('change', function() {
+    proxyUrl = this.value.trim();
+    if (proxyUrl && !proxyUrl.endsWith('/') && !proxyUrl.endsWith('?')) {
+      proxyUrl += '/';
+    }
+    localStorage.setItem(PROXY_KEY, proxyUrl);
   });
 
   // ---- init ----
